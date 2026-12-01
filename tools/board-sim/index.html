@@ -1,0 +1,584 @@
+<title>Board Motion Simulator</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering bench tool for one builder
+   IDEA the real gantry seen from above: wooden board, capture lanes, the carriage under it
+   PICTURE the board at true proportions with the carriage, magnet and traced route animating
+   COLOUR white ground, maple/walnut board, route blue, collision red, magnet orange
+   TYPE IBM Plex Sans + IBM Plex Mono for firmware commands
+   LAYOUT laptop: board left, controls + command log right; phone: title, board, controls */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121311);--ink:light-dark(#1b1a17,#ecebe6);--mute:light-dark(#6b675f,#a3a097);--line:light-dark(#dedad2,#34332f);--panel:light-dark(#f6f4ef,#1b1c19);--maple:light-dark(#efdcb8,#c9b48d);--walnut:light-dark(#b07d52,#7f5636);--reach:light-dark(#f1eee8,#1d1e1b);--route:#2557d6;--bad:#d62839;--mag:#ff8a00;--ok:#1f8a4c}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:24px 40px;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px));max-width:1320px;margin:0 auto}
+h1{font-size:clamp(28px,3.4vw,40px);line-height:1.05;letter-spacing:-.02em;margin:0 0 6px;font-weight:700}
+.lede{color:var(--mute);margin:0 0 18px;max-width:70ch}
+.wrap{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px;align-items:start}
+@media(max-width:860px){.wrap{grid-template-columns:minmax(0,1fr)}}
+.stage{position:sticky;top:12px}
+@media(max-width:860px){.stage{position:static}}
+.fig{position:relative;width:100%;aspect-ratio:1/1;max-height:82vh;margin:0 auto}
+.fig svg{position:absolute;inset:0;width:100%;height:100%;touch-action:manipulation;cursor:pointer}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin-top:8px}
+.legend i{display:inline-block;width:18px;height:4px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px}
+.panel h2{font-size:15px;margin:0 0 10px;font-weight:700}
+form{display:flex;gap:8px;flex-wrap:wrap}
+input[type=text]{font:600 18px "IBM Plex Mono",monospace;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);width:9.5em;text-transform:lowercase}
+button{font:500 15px "IBM Plex Sans",sans-serif;min-height:42px;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--route)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--route);outline-offset:2px}
+button.go{background:var(--route);border-color:var(--route);color:#fff;font-weight:700}
+button:disabled{opacity:.45;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;min-height:38px;font-size:14px}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+label{font-size:14px;color:var(--mute)}
+select{font:15px "IBM Plex Sans",sans-serif;padding:7px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+#msg{font-size:14px;margin-top:8px;min-height:1.5em}
+#msg.err{color:var(--bad);font-weight:500}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(7.5em,1fr));gap:10px}
+.stat b{display:block;font-size:22px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat span{font-size:13px;color:var(--mute)}
+.good{color:var(--ok)}.badc{color:var(--bad)}
+ol#log{margin:0;padding:0;list-style:none;font:13px/1.45 "IBM Plex Mono",monospace;max-height:300px;overflow:auto}
+ol#log li{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:6px;padding:3px 6px;border-radius:5px;overflow-wrap:anywhere}
+ol#log li .n{color:var(--mute);text-align:right}
+ol#log li.note{color:var(--mute);font-family:"IBM Plex Sans",sans-serif}
+ol#log li.now{background:color-mix(in srgb,var(--route) 16%,transparent)}
+ol#log li.bad{color:var(--bad)}
+.presets{display:flex;flex-wrap:wrap;gap:8px}
+.presets button{font-size:14px;min-height:38px}
+.lanes{display:grid;grid-template-columns:1fr 1fr;gap:10px;font:13px "IBM Plex Mono",monospace}
+.lanes div{color:var(--mute)}
+.lanes b{color:var(--ink);font-weight:600}
+.small{font-size:13px;color:var(--mute);margin:10px 0 0}
+</style>
+
+<div class="band">
+  <h1>Board motion simulator</h1>
+  <p class="lede">Type a move or click a piece and then a square. The carriage runs the exact firmware commands the bridge would send: a piece goes straight when nothing is in its way; otherwise it takes the fastest route that keeps half a square from every other piece.</p>
+  <div class="wrap">
+    <div class="stage">
+      <div class="fig" id="fig"><svg id="svg" viewBox="0 0 1040 1040" role="img" aria-label="Chessboard seen from above with capture lanes and the moving carriage"></svg></div>
+      <div class="legend">
+        <span><i style="background:var(--route)"></i>carrying a piece</span>
+        <span><i style="background:var(--bad)"></i>too close, or breaks the routing rule</span>
+        <span><i style="background:repeating-linear-gradient(90deg,var(--mute) 0 4px,transparent 4px 7px)"></i>travel, magnet off</span>
+        <span><i style="background:var(--mag)"></i>magnet on</span>
+      </div>
+    </div>
+    <div>
+      <div class="panel">
+        <h2>Move</h2>
+        <form id="f">
+          <input type="text" id="mv" maxlength="5" placeholder="e2e4" autocomplete="off" spellcheck="false" aria-label="Move in UCI format">
+          <button class="go" id="run" type="submit">Run move</button>
+          <button type="button" id="skip" disabled>Skip to end</button>
+          <button type="button" id="undo">Undo</button>
+        </form>
+        <div id="msg"></div>
+        <div class="row">
+          <div class="seg" role="group" aria-label="Route planner">
+            <button type="button" id="mNew" aria-pressed="true">New routes</button>
+            <button type="button" id="mOld" aria-pressed="false">Old routes (last commit)</button>
+          </div>
+        </div>
+        <div class="row">
+          <label for="lay">Board</label>
+          <select id="lay"><option value="classic45">Current: 45.1 mm squares, lanes on the edges</option><option value="ring40">New: 40 × 40 cm, 40 mm squares + capture ring</option></select>
+        </div>
+        <div class="row">
+          <label for="who">Robot moves</label>
+          <select id="who"><option value="w">White only (real game)</option><option value="both">Both colours</option></select>
+          <label for="spd">Speed</label>
+          <select id="spd"><option value="1">1× real</option><option value="3">3×</option><option value="8" selected>8×</option><option value="20">20×</option><option value="60">60×</option></select>
+          <label for="dia">Piece base</label>
+          <select id="dia"><option>14</option><option>16</option><option>18</option><option selected>20</option><option>22</option><option>25</option><option>28</option></select><label>mm</label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Last move</h2>
+        <div class="stats">
+          <div class="stat"><b id="sGap">–</b><span>closest gap to another piece</span></div>
+          <div class="stat"><b id="sRule">–</b><span>carried legs with an allowed shape</span></div>
+          <div class="stat"><b id="sDist">–</b><span>carriage travel</span></div>
+          <div class="stat"><b id="sTime">–</b><span>real time, about</span></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Firmware commands</h2>
+        <ol id="log"><li class="note"><span class="n"></span><span>Commands for the next move appear here.</span></li></ol>
+      </div>
+
+      <div class="panel">
+        <h2>Try a position</h2>
+        <div class="presets" id="presets"></div>
+        <p class="small">Each preset fills in a suggested move. Switch between new and old routes to compare.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Capture lanes</h2>
+        <div class="lanes"><div id="laneL"></div><div id="laneR"></div></div>
+        <p class="small">Moves are not checked against chess rules. Verification scans and scanning for your move are not animated. Timing uses 2220 steps per square at 1000 steps/s plus ramps.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+{
+// PLANNER-START  (port of software/chess_bridge/main.py MoveExecutor)
+// Board layouts (port of Layout in main.py). Group L = white pieces, R = black.
+const range = (a, b) => { const o = []; for (let i = a; a <= b ? i <= b : i >= b; i += a <= b ? 1 : -1) o.push(i); return o; };
+function mkLayout(name, pitch, slots, rmin, rmax) { const pos = {}; for (const g of Object.values(slots)) for (const [n, xy] of g) pos[n] = xy; return {name, pitch, slots, pos, rmin, rmax}; }
+const LAYOUTS = {
+  classic45: mkLayout('classic45', 45.1, {L: range(1, 8).map(i => ['L' + i, [-0.5, i - 1]]), R: range(1, 8).map(i => ['R' + i, [7.5, i - 1]])}, -1, 15),
+  ring40: mkLayout('ring40', 40.0, {
+    L: [...range(1, 8).map(i => ['T' + i, [i - 1, 8]]), ['TL', [-1, 8]], ...range(8, 1).map(i => ['L' + i, [-1, i - 1]]), ['BL', [-1, -1]]],
+    R: [...range(1, 8).map(i => ['B' + i, [i - 1, -1]]), ['BR', [8, -1]], ...range(1, 8).map(i => ['R' + i, [8, i - 1]]), ['TR', [8, 8]]]}, -3, 17),
+};
+let LAYOUT = LAYOUTS.classic45;
+const slotPos = n => LAYOUT.pos[n];
+const fmt = v => { let s = (Math.round(v * 100) / 100).toFixed(2).replace(/0+$/, '').replace(/\.$/, ''); return s === '-0' || s === '' ? '0' : s; };
+const sqXY = s => [s.charCodeAt(0) - 97, +s[1] - 1];
+const dedupe = pts => pts.filter((p, i) => i === 0 || p[0] !== pts[i - 1][0] || p[1] !== pts[i - 1][1]);
+// Old lane route (last commit), only used for the "Old routes" comparison.
+function oldLaneRoute([fx, fy], edgeX, sy) { return dedupe([[fx, fy + 0.5], [edgeX, fy + 0.5], [edgeX, sy]]); }
+const pathCmd = pts => 'path ' + pts.map(p => fmt(p[0]) + ' ' + fmt(p[1])).join(' ');
+const gCmd = (x, y) => `g ${fmt(x)} ${fmt(y)}`;
+const isWhite = sym => sym === sym.toUpperCase();
+class Ledger {
+  constructor(entries = []) { this.entries = entries; }
+  used() { return new Set(this.entries.filter(e => e.slot).map(e => e.slot)); }
+  firstFree(side) { const u = this.used(); for (const [n] of LAYOUT.slots[side]) if (!u.has(n)) return n; return null; }
+}
+const key = p => p[0] + ',' + p[1];
+function segDist(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+  const t = L ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L)) : 0;
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+}
+// Straight file/rank/diagonal with nothing closer than a grid line would be.
+function directOk(src, dst, occ) {
+  const dx = dst[0] - src[0], dy = dst[1] - src[1];
+  if (!(dx === 0 || dy === 0 || Math.abs(dx) === Math.abs(dy))) return false;
+  for (const k of occ) { if (k === key(src)) continue; const p = k.split(',').map(Number); if (segDist(p, src, dst) < 0.5 - 1e-9) return false; }
+  return true;
+}
+// Fastest clear route on the half-square lattice (port of shortest_route).
+const STEP_COST = 111, LEG_COST = 31, EDGE_COST = 5, SERIAL_MAX = 64, PATH_MAX = 8;
+function shortestRoute(src, dst, occKeys) {
+  const RMIN = LAYOUT.rmin, RMAX = LAYOUT.rmax;
+  const blocked = new Set(), limit = 1 - 1e-9;
+  for (const k of occKeys) {
+    const [ox, oy] = k.split(',').map(Number), px = ox * 2, py = oy * 2, cx = Math.round(px), cy = Math.round(py);
+    for (let x = cx - 2; x <= cx + 2; x++) for (let y = cy - 2; y <= cy + 2; y++)
+      for (const [nx, ny] of [[x + 1, y], [x, y + 1]]) if (segDist([px, py], [x, y], [nx, ny]) < limit) blocked.add(`${x},${y}|${nx},${ny}`);
+  }
+  const less = (a, b) => { for (let i = 0; i < 4; i++) if (a[i] !== b[i]) return a[i] < b[i]; return false; };
+  const heap = [], push = e => { heap.push(e); let i = heap.length - 1; while (i) { const j = (i - 1) >> 1; if (!less(heap[i], heap[j])) break; [heap[i], heap[j]] = [heap[j], heap[i]]; i = j; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && less(heap[l], heap[m])) m = l; if (r < heap.length && less(heap[r], heap[m])) m = r; if (m === i) break; [heap[i], heap[m]] = [heap[m], heap[i]]; i = m; } } return top; };
+  const S = [Math.round(src[0] * 2), Math.round(src[1] * 2)], G = [Math.round(dst[0] * 2), Math.round(dst[1] * 2)];
+  const D = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const best = new Map([[`${S}|-1`, 0]]), prev = new Map();
+  push([0, S[0], S[1], -1]);
+  while (heap.length) {
+    const [cost, x, y, k] = pop();
+    if (x === G[0] && y === G[1]) {
+      const nodes = [[x, y]]; let kk = `${x},${y}|${k}`;
+      while (prev.has(kk)) { const [n, d] = prev.get(kk); nodes.push(n); kk = `${n}|${d}`; }
+      nodes.reverse();
+      const turns = [];
+      for (let i = 1; i < nodes.length; i++) {
+        const a = turns.length ? turns[turns.length - 1] : nodes[0], b = nodes[i], c = nodes[i + 1];
+        if (!c || !((a[0] === b[0] && b[0] === c[0]) || (a[1] === b[1] && b[1] === c[1]))) turns.push(b);
+      }
+      return turns.map(([a, b]) => [a / 2, b / 2]);
+    }
+    if (cost > best.get(`${x},${y}|${k}`)) continue;
+    D.forEach(([dx, dy], nk) => {
+      const nx = x + dx, ny = y + dy;
+      if (nx < RMIN || nx > RMAX || ny < RMIN || ny > RMAX) return;
+      const lo = (x < nx || (x === nx && y < ny)) ? [x, y, nx, ny] : [nx, ny, x, y];
+      if (blocked.has(`${lo[0]},${lo[1]}|${lo[2]},${lo[3]}`)) return;
+      const onEdge = (x === nx && (x === RMIN || x === RMAX)) || (y === ny && (y === RMIN || y === RMAX));
+      const nc = cost + STEP_COST + (nk !== k ? LEG_COST : 0) + (onEdge ? EDGE_COST : 0);
+      const nkey = `${nx},${ny}|${nk}`;
+      if (nc < (best.has(nkey) ? best.get(nkey) : Infinity)) { best.set(nkey, nc); prev.set(nkey, [[x, y], k]); push([nc, nx, ny, nk]); }
+    });
+  }
+  throw new Error(`No clear route from ${src} to ${dst}`);
+}
+function pathCmds(wps) {
+  const cmds = []; let chunk = [];
+  for (const wp of wps) {
+    const trial = [...chunk, wp];
+    if (chunk.length && (trial.length > PATH_MAX || pathCmd(trial).length > SERIAL_MAX)) { cmds.push(pathCmd(chunk)); chunk = [wp]; } else chunk = trial;
+  }
+  if (chunk.length) cmds.push(pathCmd(chunk));
+  return cmds;
+}
+function carry(from, to, occ, uci, old) {
+  const src = sqXY(from), dst = sqXY(to);
+  const others = new Set(occ); others.delete(key(src));
+  let a;
+  if (old || directOk(src, dst, others)) a = [['cmd', uci || from + to]];
+  else a = [['cmd', gCmd(src[0], src[1])], ['cmd', 'o'], ...pathCmds(shortestRoute(src, dst, others)).map(c => ['cmd', c]), ['cmd', 'O']];
+  occ.delete(key(src)); occ.add(key(dst));
+  return a;
+}
+function carryToLane(ledger, sym, fromSq, origin, side, note, old, occ) {
+  const slot = ledger.firstFree(side);
+  if (!slot) throw new Error(`Lane ${side} is full`);
+  const [fx, fy] = sqXY(fromSq), [ex, sy] = slotPos(slot);
+  occ.delete(key([fx, fy]));
+  const route = old ? [pathCmd(oldLaneRoute([fx, fy], ex, sy))] : pathCmds(shortestRoute([fx, fy], [ex, sy], occ));
+  occ.add(key([ex, sy]));
+  const a = [['cmd', gCmd(fx, fy)], ['cmd', 'o'], ...route.map(c => ['cmd', c]), ['cmd', 'O'],
+    ['ledger', {side, slot, piece: sym, origin, note}]];
+  if (!isWhite(sym)) a.push(['scanpos', ex, sy, 'M']);
+  return a;
+}
+// board: {square: symbol}; returns {kind, plan}
+function planMove(board, ledger, uci, old) {
+  const from = uci.slice(0, 2), to = uci.slice(2, 4), promo = uci[4] || null;
+  const sym = board[from];
+  if (!sym) throw new Error(`No piece on ${from}`);
+  const target = board[to];
+  if (target && isWhite(target) === isWhite(sym)) throw new Error(`${to} has your own piece`);
+  const [fx, fy] = sqXY(from), [tx, ty] = sqXY(to);
+  const type = sym.toLowerCase();
+  const laneOf = s => isWhite(s) ? 'L' : 'R';
+  const occ = new Set(Object.keys(board).map(s => key(sqXY(s))));
+  for (const slot of ledger.used()) occ.add(key(slotPos(slot)));
+  if (type === 'k' && Math.abs(tx - fx) === 2 && ty === fy) {
+    const r = fy + 1, rf = (tx > fx ? 'h' : 'a') + r, rt = (tx > fx ? 'f' : 'd') + r;
+    if (!board[rf] || board[rf].toLowerCase() !== 'r') throw new Error(`No rook on ${rf} to castle with`);
+    if (old) {
+      const [ax, ay] = sqXY(rf), [bx, by] = sqXY(rt);
+      return {kind: 'castling', plan: [['cmd', from + to], ['cmd', gCmd(ax, ay)], ['cmd', 'o'], ['cmd', pathCmd([[ax, ay + 0.5], [bx, ay + 0.5], [bx, by]])], ['cmd', 'O']]};
+    }
+    return {kind: 'castling', plan: [...carry(from, to, occ, uci), ...carry(rf, rt, occ)]};
+  }
+  const lastRank = isWhite(sym) ? 7 : 0;
+  if (type === 'p' && ty === lastRank) {
+    let plan = [];
+    if (target) plan = carryToLane(ledger, target, to, to, laneOf(target), 'captured', old, occ);
+    const tmp = new Ledger([...ledger.entries, ...plan.filter(a => a[0] === 'ledger').map(a => a[1])]);
+    const p = (promo || 'q');
+    plan = [...plan, ...carry(from, to, occ, from + to + p, old), ...carryToLane(tmp, sym, to, from, laneOf(sym), 'promoted-pawn', old, occ)];
+    plan.push(['prompt', isWhite(sym) ? p.toUpperCase() : p, to]);
+    return {kind: 'promotion', plan};
+  }
+  if (type === 'p' && fx !== tx && !target) {
+    const victimSq = to[0] + from[1], v = board[victimSq];
+    if (!v || v.toLowerCase() !== 'p' || isWhite(v) === isWhite(sym)) throw new Error(`Pawn can't move diagonally to empty ${to}`);
+    return {kind: 'en passant', plan: [...carryToLane(ledger, v, victimSq, victimSq, laneOf(v), 'captured', old, occ), ...carry(from, to, occ, uci, old)]};
+  }
+  if (target) return {kind: 'capture', plan: [...carryToLane(ledger, target, to, to, laneOf(target), 'captured', old, occ), ...carry(from, to, occ, uci, old)]};
+  return {kind: 'normal', plan: carry(from, to, occ, uci, old)};
+}
+// PLANNER-END
+
+const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
+const HALL = 15.0;
+const sps = () => Math.round(LAYOUT.pitch * 2220 / 45.1);
+const GLYPH = {K:'♔',Q:'♕',R:'♖',B:'♗',N:'♘',P:'♙',k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
+const PRESETS = [
+  {name: 'Opening', fen: START, move: 'g1f3'},
+  {name: 'Castling', fen: 'r3k2r/pppqbppp/2n1pn2/3p4/3P4/2N1PN2/PPPQBPPP/R3K2R', move: 'e1g1'},
+  {name: 'Capture, lane filling', fen: '4k3/8/8/8/8/8/4p3/3QK3', lanes: [['R','p'],['R','p'],['R','n']], move: 'd1e2'},
+  {name: 'Bishop diagonal', fen: 'rnbqkbnr/pppp1ppp/8/4p3/8/3P4/PPP1PPPP/RNBQKBNR', move: 'c1g5'},
+  {name: 'En passant', fen: 'rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR', move: 'e5d6'},
+  {name: 'Promotion', fen: '3k4/4P3/8/8/8/8/8/4K3', move: 'e7e8q'},
+];
+
+const $ = id => document.getElementById(id);
+const svg = $('svg');
+const S = 100, X = x => (x + 1.7) * S, Y = y => (8.7 - y) * S;
+let st, old = false, busy = false, skipping = false, selected = null, history = [];
+let nextId = 1;
+
+function fromFen(fen) {
+  const pieces = []; let r = 7, f = 0;
+  for (const ch of fen.split(' ')[0]) {
+    if (ch === '/') { r--; f = 0; } else if (/\d/.test(ch)) f += +ch; else { pieces.push({id: nextId++, sym: ch, x: f, y: r}); f++; }
+  }
+  return pieces;
+}
+function fresh(p) {
+  const pieces = fromFen(p.fen), entries = [];
+  for (const [side, sym] of p.lanes || []) {
+    const slot = new Ledger(entries).firstFree(side), [x, y] = slotPos(slot);
+    entries.push({side, slot, piece: sym, origin: '—', note: 'preset'});
+    pieces.push({id: nextId++, sym, x, y});
+  }
+  return {pieces, entries, car: [3.5, 3.5], mag: false, held: null, trail: [], hand: false, layout: LAYOUT.name};
+}
+const clone = o => JSON.parse(JSON.stringify(o));
+const near = (a, b) => Math.abs(a - b) < 1e-6;
+const pieceAt = (x, y) => st.pieces.find(p => p !== st.held && near(p.x, x) && near(p.y, y));
+const sqName = (x, y) => String.fromCharCode(97 + x) + (y + 1);
+function boardMap() {
+  const m = {};
+  for (const p of st.pieces) if (Number.isInteger(p.x) && Number.isInteger(p.y) && p.x >= 0 && p.x <= 7 && p.y >= 0 && p.y <= 7) m[sqName(p.x, p.y)] = p.sym;
+  return m;
+}
+
+// ---- drawing ----
+function staticLayer() {
+  const ring = LAYOUT.name === 'ring40';
+  let s = `<rect x="${X(-1.5)}" y="${Y(8.5)}" width="${10 * S}" height="${10 * S}" rx="${ring ? 4 : 18}" fill="var(--reach)"/>`;
+  if (ring) for (const [g, slots] of Object.entries(LAYOUT.slots)) for (const [n, [x, y]] of slots) {
+    s += `<rect x="${X(x - 0.5) + 2}" y="${Y(y + 0.5) + 2}" width="${S - 4}" height="${S - 4}" rx="6" fill="${g === 'L' ? '#fbf8f1' : '#2a211b'}" fill-opacity=".14" stroke="var(--mute)" stroke-opacity=".5" stroke-width="2"/>`;
+    s += `<text x="${X(x) - 40}" y="${Y(y) - 30}" font-size="18" fill="var(--mute)">${n}</text>`;
+  }
+  for (let x = 0; x < 8; x++) for (let y = 0; y < 8; y++)
+    s += `<rect x="${X(x - 0.5)}" y="${Y(y + 0.5)}" width="${S}" height="${S}" fill="${(x + y) % 2 ? 'var(--maple)' : 'var(--walnut)'}"/>`;
+  for (let k = -0.5; k <= 7.5; k++) {
+    s += `<line x1="${X(k)}" y1="${Y(-0.5)}" x2="${X(k)}" y2="${Y(7.5)}" stroke="var(--ink)" stroke-opacity=".14" stroke-width="2"/>`;
+    s += `<line x1="${X(-0.5)}" y1="${Y(k)}" x2="${X(7.5)}" y2="${Y(k)}" stroke="var(--ink)" stroke-opacity=".14" stroke-width="2"/>`;
+  }
+  for (let i = 0; i < 8; i++) {
+    if (!ring) {
+      for (const side of ['L', 'R']) s += `<circle cx="${X(side === 'L' ? -0.5 : 7.5)}" cy="${Y(i)}" r="24" fill="none" stroke="var(--mute)" stroke-dasharray="5 5" stroke-width="2"/>`;
+      s += `<text x="${X(-1.18)}" y="${Y(i) + 8}" font-size="22" text-anchor="middle" fill="var(--mute)">L${i + 1}</text>`;
+      s += `<text x="${X(8.18)}" y="${Y(i) + 8}" font-size="22" text-anchor="middle" fill="var(--mute)">R${i + 1}</text>`;
+      s += `<text x="${X(i)}" y="${Y(-0.98)}" font-size="26" text-anchor="middle" fill="var(--mute)">${String.fromCharCode(97 + i)}</text>`;
+    } else s += `<text x="${X(i + 0.42)}" y="${Y(-0.42)}" font-size="20" text-anchor="end" fill="var(--ink)" fill-opacity=".55">${String.fromCharCode(97 + i)}</text>`;
+    s += `<text x="${X(-0.44)}" y="${Y(i + 0.28)}" font-size="20" fill="var(--ink)" fill-opacity=".55">${i + 1}</text>`;
+  }
+  return s;
+}
+let STATIC = staticLayer();
+function draw() {
+  const r = (+$('dia').value / LAYOUT.pitch / 2) * S;
+  let s = STATIC;
+  if (selected) { const [x, y] = sqXY(selected); s += `<rect x="${X(x - 0.5) + 3}" y="${Y(y + 0.5) + 3}" width="${S - 6}" height="${S - 6}" fill="none" stroke="var(--route)" stroke-width="6"/>`; }
+  for (const t of st.trail) {
+    const col = t.bad ? 'var(--bad)' : t.held ? 'var(--route)' : 'var(--mute)';
+    s += `<line x1="${X(t.a[0])}" y1="${Y(t.a[1])}" x2="${X(t.b[0])}" y2="${Y(t.b[1])}" stroke="${col}" stroke-width="${t.held ? 9 : 3}" stroke-linecap="round" ${t.held ? '' : 'stroke-dasharray="8 8"'} opacity="${t.held ? .9 : .7}"/>`;
+  }
+  const [cx, cy] = st.car;
+  s += `<circle cx="${X(cx)}" cy="${Y(cy)}" r="${r + 12}" fill="${st.mag ? 'var(--mag)' : 'none'}" fill-opacity=".35" stroke="${st.mag ? 'var(--mag)' : 'var(--ink)'}" stroke-width="4" stroke-opacity="${st.mag ? 1 : .5}"/>`;
+  for (const p of st.pieces) {
+    const w = isWhite(p.sym);
+    s += `<g transform="translate(${X(p.x)} ${Y(p.y)})"><circle r="${r}" fill="${w ? '#fbf8f1' : '#2a211b'}" stroke="${w ? '#3a2e25' : '#000'}" stroke-width="3"/>` +
+      `<text y="${r * 0.36}" font-size="${r * 1.25}" text-anchor="middle" fill="${w ? '#2a211b' : '#f3ece0'}">${GLYPH[p.sym]}</text></g>`;
+  }
+  s += `<g stroke="var(--ink)" stroke-width="3" opacity=".75"><line x1="${X(cx) - 14}" y1="${Y(cy)}" x2="${X(cx) + 14}" y2="${Y(cy)}"/><line x1="${X(cx)}" y1="${Y(cy) - 14}" x2="${X(cx)}" y2="${Y(cy) + 14}"/></g>`;
+  s += `<circle cx="${X(cx)}" cy="${Y(cy - HALL / LAYOUT.pitch)}" r="6" fill="var(--route)"/>`;
+  svg.innerHTML = s;
+}
+function drawLanes() {
+  for (const side of ['L', 'R']) {
+    let h = `<b>${side === 'L' ? 'White pieces' : 'Black pieces'}</b><br>`;
+    for (const [n] of LAYOUT.slots[side]) { const e = st.entries.find(e => e.slot === n); h += `${n} ${e ? GLYPH[e.piece] + ' ' + e.origin : '·'}<br>`; }
+    $('lane' + side).innerHTML = h;
+  }
+}
+
+// ---- firmware motion model ----
+function legsTo(cur, x, y) { const out = []; if (!near(cur[0], x)) { out.push({op: 'leg', to: [x, cur[1]]}); cur = [x, cur[1]]; } if (!near(cur[1], y)) out.push({op: 'leg', to: [x, y]}); return out; }
+function expand(plan) {
+  let cur = [...st.car]; const ops = [];
+  const go = (x, y) => { const l = legsTo(cur, x, y); ops.push(...l); cur = [x, y]; };
+  plan.forEach((a, i) => {
+    ops.push({op: 'mark', i});
+    if (a[0] === 'cmd') {
+      const p = a[1].split(' ');
+      if (p[0] === 'g') go(+p[1], +p[2]);
+      else if (p[0] === 'path') for (let k = 1; k < p.length; k += 2) go(+p[k], +p[k + 1]);
+      else if (p[0] === 'o') ops.push({op: 'mag', on: true});
+      else if (p[0] === 'O') ops.push({op: 'mag', on: false});
+      else {
+        const [fx, fy] = sqXY(p[0]), [tx, ty] = sqXY(p[0].slice(2)); const dx = Math.abs(tx - fx), dy = Math.abs(ty - fy);
+        go(fx, fy); ops.push({op: 'mag', on: true});
+        if ((dx === 1 && dy === 2) || (dx === 2 && dy === 1)) {
+          if (dy > 1.5) { const gx = Math.min(fx, tx) + 0.5; go(gx, fy); go(gx, ty); } else { const gy = Math.min(fy, ty) + 0.5; go(fx, gy); go(tx, gy); }
+          go(tx, ty);
+        } else if (dx === dy && dx > 0) { ops.push({op: 'leg', to: [tx, ty], diag: true}); cur = [tx, ty]; }
+        else go(tx, ty);
+        ops.push({op: 'mag', on: false});
+      }
+    } else if (a[0] === 'scanpos') { go(a[1], a[2] - HALL / LAYOUT.pitch); ops.push({op: 'wait', ms: 90}); }
+    else if (a[0] === 'ledger') ops.push({op: 'ledger', e: a[1]});
+    else if (a[0] === 'prompt') ops.push({op: 'place', sym: a[1], sq: a[2]});
+  });
+  return ops;
+}
+function legSeconds(a, b, diag) {
+  const sx = Math.round(Math.abs(b[0] - a[0]) * sps()), sy = Math.round(Math.abs(b[1] - a[1]) * sps());
+  if (diag) return Math.max(sx, sy) * 0.002 + 0.01;
+  const n = sx || sy, ramp = Math.min(100, Math.floor(n / 3));
+  return n / 1000 + 2 * ramp * 1.5 / 1000 + 0.01;
+}
+const isHalf = v => near(v - Math.floor(v), 0.5), isWhole = v => near(v, Math.round(v));
+function onRule(a, b) {
+  if ([a[0], a[1], b[0], b[1]].every(isWhole) && (near(a[0], b[0]) || near(a[1], b[1]) || near(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])))) return true;
+  // Horizontal or vertical leg on the half-square lattice (centres and grid lines).
+  return [a[0], a[1], b[0], b[1]].every(v => isWhole(2 * v)) && (near(a[0], b[0]) || near(a[1], b[1]));
+}
+
+// ---- execution ----
+const frame = () => new Promise(r => requestAnimationFrame(r));
+async function animate(a, b, secs) {
+  const dur = skipping ? 0 : secs / +$('spd').value * 1000; const t0 = performance.now();
+  while (true) {
+    const k = dur ? Math.min(1, (performance.now() - t0) / dur) : 1;
+    st.car = [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+    if (st.held) { st.held.x = st.car[0]; st.held.y = st.car[1]; }
+    st.trail[st.trail.length - 1].b = [...st.car];
+    if (k >= 1 || skipping) { st.car = [...b]; if (st.held) { st.held.x = b[0]; st.held.y = b[1]; } st.trail[st.trail.length - 1].b = [...b]; draw(); return; }
+    draw(); await frame();
+  }
+}
+async function wait(ms) { if (skipping) return; const d = ms / +$('spd').value; const t0 = performance.now(); while (performance.now() - t0 < d && !skipping) await frame(); }
+async function execute(plan) {
+  const ops = expand(plan); const stats = {gap: Infinity, legs: 0, ruleOk: 0, dist: 0, time: 0, errors: []};
+  const dia = +$('dia').value;
+  for (const o of ops) {
+    if (o.op === 'mark') { setNow(o.i); continue; }
+    if (o.op === 'leg') {
+      const a = [...st.car], b = o.to; let bad = false;
+      if (st.held) {
+        stats.legs++;
+        if (onRule(a, b)) stats.ruleOk++; else bad = true;
+        for (const p of st.pieces) if (p !== st.held) {
+          const gap = segDist([p.x, p.y], a, b) * LAYOUT.pitch - dia;
+          if (gap < stats.gap) stats.gap = gap;
+          if (gap < 0) bad = true;
+        }
+        if (bad) markBad();
+      }
+      stats.dist += Math.hypot(b[0] - a[0], b[1] - a[1]) * LAYOUT.pitch;
+      const secs = legSeconds(a, b, o.diag); stats.time += secs;
+      st.trail.push({a, b: [...a], held: !!st.held, bad});
+      await animate(a, b, secs);
+    } else if (o.op === 'mag') {
+      st.mag = o.on; stats.time += 0.2;
+      if (o.on) { const p = pieceAt(st.car[0], st.car[1]); if (!p) { stats.errors.push(`No piece under the magnet at ${fmt(st.car[0])}, ${fmt(st.car[1])}`); markBad(); } st.held = p || null; }
+      else { if (st.held && st.pieces.some(p => p !== st.held && near(p.x, st.held.x) && near(p.y, st.held.y))) { stats.errors.push('Dropped onto another piece'); markBad(); } st.held = null; }
+      draw(); await wait(200);
+    } else if (o.op === 'wait') { stats.time += o.ms / 1000; await wait(o.ms); }
+    else if (o.op === 'ledger') { st.entries.push(o.e); drawLanes(); }
+    else if (o.op === 'place') {
+      const [x, y] = sqXY(o.sq); st.pieces.push({id: nextId++, sym: o.sym, x, y}); draw(); await wait(400);
+    }
+  }
+  setNow(-1); return stats;
+}
+
+function handMove(uci) {
+  const map = boardMap(), from = uci.slice(0, 2), to = uci.slice(2, 4);
+  const sym = map[from]; if (!sym) throw new Error(`No piece on ${from}`);
+  const [fx, fy] = sqXY(from), [tx, ty] = sqXY(to);
+  const mover = pieceAt(fx, fy); let victim = pieceAt(tx, ty);
+  if (victim && isWhite(victim.sym) === isWhite(sym)) throw new Error(`${to} has your own piece`);
+  if (!victim && sym.toLowerCase() === 'p' && fx !== tx) victim = pieceAt(tx, fy);
+  if (victim) {
+    const side = isWhite(victim.sym) ? 'L' : 'R', led = new Ledger(st.entries), slot = led.firstFree(side);
+    st.entries.push({side, slot, piece: victim.sym, origin: sqName(victim.x, victim.y), note: 'captured by hand'});
+    if (slot) { [victim.x, victim.y] = slotPos(slot); } else st.pieces = st.pieces.filter(p => p !== victim);
+  }
+  if (sym.toLowerCase() === 'k' && Math.abs(tx - fx) === 2) { const rook = pieceAt(tx > fx ? 7 : 0, fy); if (rook) rook.x = tx > fx ? 5 : 3; }
+  mover.x = tx; mover.y = ty;
+  if (sym.toLowerCase() === 'p' && (ty === 7 || ty === 0)) mover.sym = isWhite(sym) ? (uci[4] || 'q').toUpperCase() : (uci[4] || 'q');
+}
+
+// ---- UI ----
+let logItems = [];
+function renderLog(plan, kind) {
+  logItems = plan.map(a => a[0] === 'cmd' ? a[1] : a[0] === 'ledger' ? `ledger: ${a[1].slot} = ${GLYPH[a[1].piece]} (${a[1].note})` : a[0] === 'scanpos' ? `scanpos ${fmt(a[1])} ${fmt(a[2])}  → expect M` : `you place ${GLYPH[a[1]]} on ${a[2]}`);
+  $('log').innerHTML = `<li class="note"><span class="n"></span><span>${kind}, ${old ? 'old routes' : 'new routes'}</span></li>` +
+    logItems.map((t, i) => `<li data-i="${i}" class="${plan[i][0] === 'cmd' ? '' : 'note'}"><span class="n">${i + 1}</span><span></span></li>`).join('');
+  $('log').querySelectorAll('li[data-i]').forEach(li => li.lastChild.textContent = logItems[+li.dataset.i]);
+}
+let nowIdx = -1;
+function setNow(i) { $('log').querySelectorAll('li.now').forEach(l => l.classList.remove('now')); nowIdx = i; const li = $('log').querySelector(`li[data-i="${i}"]`); if (li) { li.classList.add('now'); li.scrollIntoView({block: 'nearest'}); } }
+function markBad() { const li = $('log').querySelector(`li[data-i="${nowIdx}"]`); if (li) li.classList.add('bad'); }
+function say(t, err) { $('msg').textContent = t; $('msg').className = err ? 'err' : ''; }
+function showStats(s) {
+  const gap = s.gap === Infinity ? '–' : `${s.gap.toFixed(1)} mm`;
+  $('sGap').textContent = gap; $('sGap').className = s.gap < 0 ? 'badc' : s.gap === Infinity ? '' : 'good';
+  $('sRule').textContent = s.legs ? `${s.ruleOk} of ${s.legs}` : '–'; $('sRule').className = s.legs ? (s.ruleOk === s.legs ? 'good' : 'badc') : '';
+  $('sDist').textContent = `${Math.round(s.dist)} mm`;
+  $('sTime').textContent = `${s.time.toFixed(1)} s`;
+}
+function setBusy(b) { busy = b; $('run').disabled = b; $('undo').disabled = b || !history.length; $('skip').disabled = !b; }
+
+async function run(uci) {
+  if (busy) return;
+  uci = uci.trim().toLowerCase();
+  if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) return say('Type a move like e2e4, or e7e8q for a promotion.', true);
+  const map = boardMap(), sym = map[uci.slice(0, 2)];
+  if (!sym) return say(`There is no piece on ${uci.slice(0, 2)}.`, true);
+  const robot = $('who').value === 'both' || isWhite(sym);
+  const snap = clone(st);
+  try {
+    if (!robot) {
+      handMove(uci); history.push(snap); st.trail = [];
+      $('log').innerHTML = `<li class="note"><span class="n"></span><span>${uci}: you move black pieces by hand. Nothing is sent to the firmware.</span></li>`;
+      say(`Black ${uci} moved by hand.`); draw(); drawLanes(); setBusy(false); return;
+    }
+    const {kind, plan} = planMove(map, new Ledger(st.entries), uci, old);
+    history.push(snap); st.trail = []; skipping = false; selected = null;
+    renderLog(plan, kind[0].toUpperCase() + kind.slice(1)); setBusy(true); say(`Running ${uci}…`);
+    const s = await execute(plan);
+    showStats(s);
+    const problems = [...s.errors];
+    if (s.gap < 0) problems.push(`a carried piece overlaps another by ${(-s.gap).toFixed(1)} mm`);
+    if (s.ruleOk < s.legs) problems.push(`${s.legs - s.ruleOk} carried leg(s) have a shape the firmware route shouldn't produce (a knight cutting across, or a diagonal off the square centres)`);
+    say(problems.length ? `${uci}: ${problems.join('; ')}.` : `${uci} done: no collisions, every carried leg clear of other pieces.`, problems.length > 0);
+  } catch (e) { say(e.message, true); }
+  setBusy(false); draw(); drawLanes();
+}
+
+function setMode(o) { old = o; $('mNew').setAttribute('aria-pressed', !o); $('mOld').setAttribute('aria-pressed', o); }
+$('mNew').onclick = () => setMode(false);
+$('mOld').onclick = () => { if (LAYOUT.name === 'classic45') setMode(true); };
+function setLayout(name, keepState) {
+  LAYOUT = LAYOUTS[name]; $('lay').value = name; STATIC = staticLayer();
+  $('mOld').disabled = name !== 'classic45'; if (name !== 'classic45') setMode(false);
+  if (!keepState) { st = fresh(PRESETS[0]); history = []; selected = null; $('mv').value = PRESETS[0].move; say(name === 'ring40' ? 'New board: 40 mm squares with the capture ring. White pieces go to the top row and left column, black to the bottom row and right column.' : 'Current board loaded.'); }
+  if (name === 'ring40' && +$('dia').value > 17) $('dia').value = '16';
+  draw(); drawLanes(); setBusy(false);
+}
+$('lay').onchange = () => { if (!busy) setLayout($('lay').value); };
+$('f').addEventListener('submit', e => { e.preventDefault(); run($('mv').value); });
+$('skip').onclick = () => { skipping = true; };
+$('undo').onclick = () => { if (busy || !history.length) return; st = history.pop(); st.trail = []; selected = null; draw(); drawLanes(); setBusy(false); say('Undone.'); };
+$('dia').onchange = draw;
+$('presets').innerHTML = PRESETS.map((p, i) => `<button type="button" data-i="${i}">${p.name}</button>`).join('');
+$('presets').onclick = e => {
+  const b = e.target.closest('button'); if (!b || busy) return; const p = PRESETS[+b.dataset.i];
+  st = fresh(p); history = []; selected = null; $('mv').value = p.move; setBusy(false); draw(); drawLanes();
+  say(`${p.name} loaded. Suggested move: ${p.move}.`);
+};
+svg.addEventListener('click', e => {
+  if (busy) return;
+  const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+  const q = pt.matrixTransform(svg.getScreenCTM().inverse());
+  const x = Math.round(q.x / S - 1.7), y = Math.round(8.7 - q.y / S);
+  if (x < 0 || x > 7 || y < 0 || y > 7) return;
+  const sq = sqName(x, y), map = boardMap();
+  if (!selected) { if (map[sq]) { selected = sq; draw(); } return; }
+  if (sq === selected) { selected = null; draw(); return; }
+  if (map[sq] && isWhite(map[sq]) === isWhite(map[selected])) { selected = sq; draw(); return; }
+  const uci = selected + sq; selected = null; $('mv').value = uci; run(uci);
+});
+
+const start = d => { if (d && d.layout && LAYOUTS[d.layout]) { LAYOUT = LAYOUTS[d.layout]; STATIC = staticLayer(); $('lay').value = d.layout; $('mOld').disabled = d.layout !== 'classic45'; } st = d && d.pieces ? d : fresh(PRESETS[0]); nextId = 1 + Math.max(0, ...st.pieces.map(p => p.id)); $('mv').value = 'g1f3'; draw(); drawLanes(); setBusy(false); };
+window.claude?.hot?.snapshot?.(() => ({...st, held: null, trail: []}));
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
+}
+</script>
