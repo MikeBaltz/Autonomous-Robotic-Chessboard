@@ -35,6 +35,7 @@
 - [ADR-004 — Motion Driver](decisions/ADR-004-motion-driver.md)
 - [ADR-005 — Electromagnet Actuator](decisions/ADR-005-electromagnet-actuator.md)
 - [ADR-006 — Single Hall Sensor](decisions/ADR-006-single-hall-sensor.md)
+- [ADR-007 — 40 × 40 cm Board with a Capture Ring](decisions/ADR-007-ring-board-layout.md)
 
 ---
 

@@ -35,7 +35,7 @@ The project is documented as an engineering log: six Architecture Decision Recor
 - **`chess_bridge` host application** — connects Stockfish/python-chess to the firmware over pyserial, auto-detects the board's serial port, and orchestrates robot-vs-human games (robot plays White)
 - **Smart scanning** — the bridge identifies the human's move by scanning for the highest-ranked candidate move that still fits every reading, usually in 2–10 scans, and accepts a move only if it is unambiguous
 - **Full move handling** — captures (with a capture-lane ledger: L1–L8 white pieces, R1–R8 black pieces), en passant, castling, and promotion are decomposed by the bridge into firmware moves
-- **44 Python unit tests** (21 in `virtual_chess`, 23 in `chess_bridge` against a mocked board) covering game logic, move ranking, preferences, engine fallback, move plans, scan detection, and the capture ledger
+- **56 Python unit tests** (21 in `virtual_chess`, 35 in `chess_bridge` against a mocked board) covering game logic, move ranking, preferences, engine fallback, move plans, scan detection, the capture ledger, and routing rule and collision clearance of every carried path
 - **Engineering documentation** — ADR-001…006, EXP-001…006, architecture, hardware, firmware, and software docs
 
 ---
@@ -153,7 +153,7 @@ A self-contained sketch that currently runs the physical board: calibrated posit
 ### Python software (`software/`)
 
 - **`virtual_chess/`** — validated CLI prototype of the move-search workflow: ranks legal moves with deterministic heuristics (+ user-preference learning from played sessions), optional Stockfish for the engine side, 21 pytest tests
-- **`chess_bridge/`** — the host application that closes the loop with the physical board: auto-detects the serial port, plays the robot's White moves via Stockfish/fallback (including captures, en passant, castling and promotion, with a capture-lane ledger), and detects the human's Black moves by smart scanning (typing is available as a fallback); 23 pytest tests against a mocked board
+- **`chess_bridge/`** — the host application that closes the loop with the physical board: auto-detects the serial port, plays the robot's White moves via Stockfish/fallback (including captures, en passant, castling and promotion, with a capture-lane ledger), and detects the human's Black moves by smart scanning (typing is available as a fallback); 35 pytest tests against a mocked board
 
 ---
 
@@ -198,7 +198,7 @@ Autonomous-Robotic-Chessboard/
     ├── roadmap.md                  # project phases
     ├── firmware_architecture.md    # aspirational next-gen firmware design
     ├── state_machine.md            # current control flow (formal FSM planned)
-    ├── decisions/                  # ADR-001 … ADR-006
+    ├── decisions/                  # ADR-001 … ADR-007
     └── experiments/                # EXP-001 … EXP-006
 ```
 
@@ -253,7 +253,7 @@ python main.py
 ```bash
 pip install pytest chess pyserial
 python3 -m pytest software/virtual_chess/tests -v   # 21 tests
-python3 -m pytest software/chess_bridge/tests -v    # 23 tests (mocked board, no hardware)
+python3 -m pytest software/chess_bridge/tests -v    # 35 tests (mocked board, no hardware)
 ```
 
 ---
@@ -270,7 +270,7 @@ An honest snapshot — details and evidence in [docs/development-status.md](docs
 - Single-polarity Hall sensing of black pieces ([ADR-006](docs/decisions/ADR-006-single-hall-sensor.md))
 - Serial command CLIs and UCI move execution in the movement sketch
 - Robot-vs-human games via `chess_bridge`: smart scanning, captures with capture-lane ledger, en passant, castling, promotion
-- Virtual chess prototype ([EXP-003](docs/experiments/EXP-003-virtual-chess.md)); 44 Python unit tests passing
+- Virtual chess prototype ([EXP-003](docs/experiments/EXP-003-virtual-chess.md)); 56 Python unit tests passing
 
 **Under development**
 - TMC2209 UART configuration in the movement sketch (wiring verified with `sketches/tmc_uart_test/`)
@@ -280,7 +280,7 @@ An honest snapshot — details and evidence in [docs/development-status.md](docs
 
 **Planned**
 - Post-game piece reassembly from the capture-lane ledger
-- General collision-aware path planner (temporary piece displacement for blocked paths)
+- Physical validation of lane routing with full lanes (simulation shows no collisions; see `software/chess_bridge/tests/test_clearance.py`)
 - Convergence of the movement sketch back into the modular `src/` firmware
 - CAD/mechanical design files publication
 - GUI / web interface; binary framed protocol (draft in [docs/communication.md](docs/communication.md))

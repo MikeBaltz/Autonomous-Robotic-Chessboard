@@ -15,11 +15,23 @@ const uint8_t ELECTROMAGNET_PIN = 39;
 String serialInput;
 const int SERIAL_INPUT_MAX = 64;
 
-const int STEPS_PER_COLUMN = 2220;
-const int STEPS_PER_ROW = 2220;
+// Board layout, chosen at build time (see platformio.ini):
+//   default         classic45: 45.1 mm squares, lanes on the board edges
+//   -DBOARD_RING40  ring40: 40 mm squares, 8x8 board plus a ring of capture
+//                   squares (40 x 40 cm playable area, 10 x 10 squares)
+#ifdef BOARD_RING40
+const float SQUARE_PITCH = 40.0;
+#else
+const float SQUARE_PITCH = 45.1;
+#endif
+
+// Calibrated 2220 steps per 45.1 mm square (EXP-006); other square sizes
+// keep the same steps per millimetre (2220 for 45.1 mm, 1969 for 40 mm).
+const float STEPS_PER_MM = 2220.0f / 45.1f;
+const int STEPS_PER_COLUMN = (int)(SQUARE_PITCH * STEPS_PER_MM + 0.5f);
+const int STEPS_PER_ROW = STEPS_PER_COLUMN;
 const uint32_t MOVE_SPEED = 1000;
 
-const float SQUARE_PITCH = 45.1;
 const float HALL_Y_OFFSET = 15.0;
 const float SURROUND_OFFSET = 0.25;
 
@@ -519,12 +531,23 @@ bool handleCommand(const String& cmd) {
     }
     char side = slot[0];
     int n = slot[1] - '0';
+#ifdef BOARD_RING40
+    // Ring squares: L = left column, R = right column (by rank),
+    // T = top row, B = bottom row (by file).
+    if ((side != 'L' && side != 'R' && side != 'T' && side != 'B') || n < 1 || n > 8) {
+      Serial.println("ERROR: Invalid lane. Use: lane L3, R3, T3 or B3");
+      return false;
+    }
+    float x = side == 'L' ? -1 : side == 'R' ? 8 : n - 1;
+    float y = side == 'T' ? 8 : side == 'B' ? -1 : n - 1;
+#else
     if ((side != 'L' && side != 'R') || n < 1 || n > 8) {
       Serial.println("ERROR: Invalid lane. Use: lane L3 or lane R3");
       return false;
     }
     float x = (side == 'L') ? -0.5 : 7.5;
     float y = n - 1;
+#endif
     moveToPosition(x, y);
     Serial.print("Lane ");
     Serial.print(side);
@@ -688,7 +711,11 @@ bool handleCommand(const String& cmd) {
     Serial.println("  w       - Move to bottom surround");
     Serial.println("  g 3.5 2 - Move to grid coordinates");
     Serial.println("  path x1 y1 x2 y2 ... - Move through waypoints");
+#ifdef BOARD_RING40
+    Serial.println("  lane L3 - Move to ring square (L1-L8, R1-R8, T1-T8, B1-B8)");
+#else
     Serial.println("  lane L3 - Move to capture lane slot (L1-L8, R1-R8)");
+#endif
     Serial.println("  scan e4 - Scan square with hall sensor");
     Serial.println("  scanpos -0.5 3 - Scan grid coordinates");
     Serial.println("  p       - Print current position");
@@ -723,6 +750,13 @@ void setup() {
   digitalWrite(ELECTROMAGNET_PIN, LOW);
 
   handleCommand("h");
+#ifdef BOARD_RING40
+  Serial.print("Board layout: ring40, ");
+#else
+  Serial.print("Board layout: classic45, ");
+#endif
+  Serial.print(STEPS_PER_COLUMN);
+  Serial.println(" steps per square");
   printPosition();
 }
 

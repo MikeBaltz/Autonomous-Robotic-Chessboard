@@ -5,8 +5,10 @@ Chess Robot Bridge - Connects Python chess engine to Arduino hardware.
 This script:
 1. Manages chess game state using python-chess
 2. Calculates white moves using Stockfish or fallback AI
-3. Decomposes special moves (castling, en passant, captures, promotion)
-   into firmware primitives (g/o/O/path/lane/scan)
+3. Plans every robot move (including castling, en passant, captures and
+   promotion): a piece goes straight (file, rank or diagonal) when nothing
+   is in its way; otherwise it takes the fastest route that keeps half a
+   square from every other piece (shortest_route)
 4. Detects black moves via hall-sensor scanning (the sensor only senses
    black pieces; candidates are refuted square by square in ranked order)
 5. Tracks captured pieces in a lane ledger (L1-L8 white, R1-R8 black)
@@ -33,8 +35,60 @@ from move_ranker import MoveRanker
 SQUARE_PITCH = 45.1
 HALL_Y_OFFSET = 15.0
 
-LANE_X = {'L': -0.5, 'R': 7.5}
-LANE_SLOTS = 8
+
+
+class Layout:
+    """Physical board layout: square size, capture-lane slots and the area
+    the route search may use.
+
+    Lane groups: 'L' holds white pieces (captured by the player, promoted
+    white pawns), 'R' holds black pieces (captured by the robot). Each group
+    lists its slots in fill order as (name, (x, y)) in square units, with a1
+    at (0, 0).
+    """
+
+    def __init__(self, name, pitch_mm, slots, route_min, route_max, description):
+        self.name = name
+        self.pitch_mm = pitch_mm
+        self.slots = slots
+        self.positions = {n: pos for group in slots.values() for n, pos in group}
+        self.route_min = route_min  # half-square units
+        self.route_max = route_max
+        self.description = description
+
+    def slot_pos(self, slot):
+        return self.positions[slot]
+
+
+# The current prototype: 45.1 mm squares, 8 lane slots per side sitting on
+# the board's edge lines.
+CLASSIC45 = Layout(
+    'classic45', 45.1,
+    {'L': [(f'L{i}', (-0.5, float(i - 1))) for i in range(1, 9)],
+     'R': [(f'R{i}', (7.5, float(i - 1))) for i in range(1, 9)]},
+    -1, 15,
+    '45.1 mm squares, lanes on the board edges (L1-L8 white, R1-R8 black)')
+
+# The 40 x 40 cm playable area split into 10 x 10 squares of 40 mm: the 8x8
+# board plus a ring of one square for captured pieces. The player sits at
+# the top (Black). White pieces, which the player puts away by hand, go next
+# to the player: top row T1-T8 (files a-h), corner TL, then the left column
+# from rank 8 down (L8-L1), corner BL. Black pieces, which the robot puts
+# away: bottom row B1-B8, corner BR, right column R1-R8, corner TR.
+RING40 = Layout(
+    'ring40', 40.0,
+    {'L': [(f'T{i}', (float(i - 1), 8.0)) for i in range(1, 9)]
+          + [('TL', (-1.0, 8.0))]
+          + [(f'L{i}', (-1.0, float(i - 1))) for i in range(8, 0, -1)]
+          + [('BL', (-1.0, -1.0))],
+     'R': [(f'B{i}', (float(i - 1), -1.0)) for i in range(1, 9)]
+          + [('BR', (8.0, -1.0))]
+          + [(f'R{i}', (8.0, float(i - 1))) for i in range(1, 9)]
+          + [('TR', (8.0, 8.0))]},
+    -3, 17,
+    '40 mm squares, 8x8 board plus a ring of capture squares (white: top row + left column, black: bottom row + right column)')
+
+LAYOUTS = {l.name: l for l in (CLASSIC45, RING40)}
 
 PIECE_NAMES = {
     chess.QUEEN: 'queen',
@@ -61,19 +115,138 @@ def sq_grid(square):
     return (float(chess.square_file(square)), float(chess.square_rank(square)))
 
 
-def slot_y(slot):
-    return float(int(slot[1]) - 1)
+MIN_CLEARANCE = 0.5  # squares; the clearance of travelling along a grid line
+
+# Route search cost model, from the movement firmware: 2220 steps per square
+# at 1000 steps/s is about 1.11 s per half square, and each leg adds about
+# 0.31 s for its acceleration/deceleration ramps and direction change.
+STEP_COST = 111
+LEG_COST = 31
+# Small tie-breaker against sliding along the board's outer edge lines, where
+# a piece hangs half off the playing surface: an edge route is only used when
+# it is genuinely shorter. Lane slots sit on the side edges, so the final
+# step into a slot is never penalised.
+EDGE_COST = 5
+SERIAL_INPUT_MAX = 64  # the firmware truncates longer command lines
+PATH_MAX_WAYPOINTS = 8
 
 
-def border_route_same_row(src, dst):
-    fx, fy = src
-    tx, ty = dst
-    return [(fx, fy + 0.5), (tx, fy + 0.5), (tx, ty)]
+class NoRouteError(Exception):
+    pass
 
 
-def lane_route(src, edge_x, sy):
-    fx, fy = src
-    return [(fx, fy + 0.5), (edge_x, fy + 0.5), (edge_x, sy)]
+def point_segment_distance(p, a, b):
+    (px, py), (ax, ay), (bx, by) = p, a, b
+    dx, dy = bx - ax, by - ay
+    length2 = dx * dx + dy * dy
+    t = 0.0 if length2 == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length2))
+    return ((px - ax - t * dx) ** 2 + (py - ay - t * dy) ** 2) ** 0.5
+
+
+def direct_ok(src, dst, others):
+    """True if a piece can go straight from src to dst: the move is along a
+    file, rank or exact diagonal (the firmware drives those as one straight
+    line) and no other piece is closer to that line than a grid line would
+    be. Knight moves are never direct."""
+    dx, dy = dst[0] - src[0], dst[1] - src[1]
+    if not (dx == 0 or dy == 0 or abs(dx) == abs(dy)):
+        return False
+    return all(point_segment_distance(p, src, dst) >= MIN_CLEARANCE - 1e-9 for p in others)
+
+
+def _blocked_edges(obstacles):
+    """Half-square lattice edges that pass closer than MIN_CLEARANCE to an
+    obstacle, in half-square units."""
+    blocked = set()
+    limit = 2 * MIN_CLEARANCE - 1e-9
+    for ox, oy in obstacles:
+        px, py = ox * 2, oy * 2
+        cx, cy = round(px), round(py)
+        for x in range(cx - 2, cx + 3):
+            for y in range(cy - 2, cy + 3):
+                for nx, ny in ((x + 1, y), (x, y + 1)):
+                    if point_segment_distance((px, py), (x, y), (nx, ny)) < limit:
+                        blocked.add(((x, y), (nx, ny)))
+    return blocked
+
+
+def shortest_route(src, dst, obstacles, layout=None):
+    """Fastest collision-free route for a carried piece from src to dst.
+
+    Searches a lattice of half-square steps (square centres and grid lines)
+    over the board and its edge lines. Every step keeps at least
+    MIN_CLEARANCE from every obstacle, and the cost is the firmware's travel
+    time: distance plus a penalty for each leg, so routes are short and have
+    few turns. Every leg is axis-aligned, so the firmware's X-then-Y moves
+    follow it exactly. The search area comes from the layout (board and lane
+    area). Returns the turning points after src, ending at dst.
+    """
+    import heapq
+    layout = layout or CLASSIC45
+    ROUTE_MIN, ROUTE_MAX = layout.route_min, layout.route_max
+    blocked = _blocked_edges(obstacles)
+    start = (round(src[0] * 2), round(src[1] * 2))
+    goal = (round(dst[0] * 2), round(dst[1] * 2))
+    dirs = ((1, 0), (-1, 0), (0, 1), (0, -1))
+    heap = [(0, start[0], start[1], -1)]
+    best = {(start, -1): 0}
+    prev = {}
+    while heap:
+        cost, x, y, k = heapq.heappop(heap)
+        if (x, y) == goal:
+            nodes = [(x, y)]
+            key = ((x, y), k)
+            while key in prev:
+                key = prev[key]
+                nodes.append(key[0])
+            nodes.reverse()
+            turns = []
+            for i in range(1, len(nodes)):
+                a = turns[-1] if turns else nodes[0]
+                b = nodes[i]
+                c = nodes[i + 1] if i + 1 < len(nodes) else None
+                if c is None or not (a[0] == b[0] == c[0] or a[1] == b[1] == c[1]):
+                    turns.append(b)
+            return [(x / 2, y / 2) for x, y in turns]
+        if cost > best[((x, y), k)]:
+            continue
+        for nk, (dx, dy) in enumerate(dirs):
+            nx, ny = x + dx, y + dy
+            if not (ROUTE_MIN <= nx <= ROUTE_MAX and ROUTE_MIN <= ny <= ROUTE_MAX):
+                continue
+            edge = ((x, y), (nx, ny)) if (x, y) < (nx, ny) else ((nx, ny), (x, y))
+            if edge in blocked:
+                continue
+            on_edge = (x == nx and x in (ROUTE_MIN, ROUTE_MAX)) or (y == ny and y in (ROUTE_MIN, ROUTE_MAX))
+            ncost = cost + STEP_COST + (LEG_COST if nk != k else 0) + (EDGE_COST if on_edge else 0)
+            nkey = ((nx, ny), nk)
+            if ncost < best.get(nkey, float('inf')):
+                best[nkey] = ncost
+                prev[nkey] = ((x, y), k)
+                heapq.heappush(heap, (ncost, nx, ny, nk))
+    raise NoRouteError(f"No clear route from {src} to {dst}")
+
+
+def carry(from_sq, to_sq, occupied, uci=None, layout=None):
+    """Firmware commands that carry the piece on from_sq to to_sq.
+
+    occupied is the set of grid positions of every piece (board and lanes)
+    at this point of the plan; it is updated for the move. A clear straight
+    or diagonal move is sent as a plain UCI command (the firmware moves it in
+    a straight line); anything else follows the fastest clear route.
+    """
+    src, dst = sq_grid(from_sq), sq_grid(to_sq)
+    others = occupied - {src}
+    if direct_ok(src, dst, others):
+        actions = [('cmd', uci or chess.square_name(from_sq) + chess.square_name(to_sq))]
+    else:
+        route = shortest_route(src, dst, others, layout)
+        actions = [('cmd', g_cmd(*src)), ('cmd', 'o')]
+        actions += [('cmd', c) for c in path_cmds(route)]
+        actions.append(('cmd', 'O'))
+    occupied.discard(src)
+    occupied.add(dst)
+    return actions
 
 
 def path_cmd(waypoints):
@@ -82,6 +255,23 @@ def path_cmd(waypoints):
         parts.append(fmt(x))
         parts.append(fmt(y))
     return ' '.join(parts)
+
+
+def path_cmds(waypoints):
+    """Split a route into `path` commands the firmware accepts (at most
+    PATH_MAX_WAYPOINTS waypoints and SERIAL_INPUT_MAX characters each). The
+    magnet stays on between them."""
+    cmds, chunk = [], []
+    for wp in waypoints:
+        trial = chunk + [wp]
+        if chunk and (len(trial) > PATH_MAX_WAYPOINTS or len(path_cmd(trial)) > SERIAL_INPUT_MAX):
+            cmds.append(path_cmd(chunk))
+            chunk = [wp]
+        else:
+            chunk = trial
+    if chunk:
+        cmds.append(path_cmd(chunk))
+    return cmds
 
 
 def g_cmd(x, y):
@@ -195,14 +385,16 @@ class ArduinoBridge:
 
 
 class CaptureLedger:
-    """Tracks captured pieces in the side lanes.
+    """Tracks captured pieces in the capture lanes.
 
-    L1-L8 (left, x=-0.5): white pieces (captured by player, promoted pawns)
-    R1-R8 (right, x=7.5): black pieces (captured by robot)
+    Group 'L': white pieces (captured by player, promoted pawns).
+    Group 'R': black pieces (captured by robot).
+    Slot names and positions come from the Layout.
     """
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, layout=None):
         self.path = Path(path) if path else Path(__file__).parent / 'capture_ledger.json'
+        self.layout = layout or CLASSIC45
         self.entries = []
         self.load()
 
@@ -228,8 +420,7 @@ class CaptureLedger:
 
     def first_free(self, side):
         used = self.used_slots()
-        for i in range(1, LANE_SLOTS + 1):
-            slot = f"{side}{i}"
+        for slot, _ in self.layout.slots[side]:
             if slot not in used:
                 return slot
         return None
@@ -275,29 +466,40 @@ class MoveExecutor:
 
     def __init__(self, ledger):
         self.ledger = ledger
+        self.layout = ledger.layout
+
+    def _occupancy(self, board):
+        """Grid positions of every piece: on the board and parked in the lanes."""
+        occ = {sq_grid(sq) for sq in board.piece_map()} if board is not None else set()
+        occ |= {self.layout.slot_pos(slot) for slot in self.ledger.used_slots()}
+        return occ
 
     def plan(self, board, move, move_no):
+        occ = self._occupancy(board)
         if board.is_castling(move):
-            return self._plan_castle(move)
+            return self._plan_castle(move, occ)
         if move.promotion:
-            return self._plan_promotion(board, move, move_no)
+            return self._plan_promotion(board, move, move_no, occ)
         if board.is_en_passant(move):
-            return self._plan_en_passant(board, move, move_no)
+            return self._plan_en_passant(board, move, move_no, occ)
         if board.is_capture(move):
-            return self._plan_capture(board, move, move_no)
-        return [('cmd', move.uci())]
+            return self._plan_capture(board, move, move_no, occ)
+        return carry(move.from_square, move.to_square, occ, move.uci(), self.layout)
 
-    def _carry_to_lane(self, piece, from_sq, origin_sq, side, move_no, note):
+    def _carry_to_lane(self, piece, from_sq, origin_sq, side, move_no, note, occ=None):
         slot = self.ledger.first_free(side)
         if slot is None:
             raise LaneFullError(f"Lane {side} is full")
         fx, fy = sq_grid(from_sq)
-        sy = slot_y(slot)
-        edge_x = LANE_X[side]
-        actions = [
-            ('cmd', g_cmd(fx, fy)),
-            ('cmd', 'o'),
-            ('cmd', path_cmd(lane_route((fx, fy), edge_x, sy))),
+        edge_x, sy = self.layout.slot_pos(slot)
+        if occ is None:
+            occ = self._occupancy(None)
+        occ.discard((fx, fy))
+        route = shortest_route((fx, fy), (edge_x, sy), occ, self.layout)
+        occ.add((edge_x, sy))
+        actions = [('cmd', g_cmd(fx, fy)), ('cmd', 'o')]
+        actions += [('cmd', c) for c in path_cmds(route)]
+        actions += [
             ('cmd', 'O'),
             ('ledger', dict(
                 side=side, slot=slot, piece=piece.symbol(),
@@ -313,49 +515,38 @@ class MoveExecutor:
         victim = board.piece_at(victim_sq)
         return 'R' if victim.color == chess.BLACK else 'L'
 
-    def _plan_capture(self, board, move, move_no):
+    def _plan_capture(self, board, move, move_no, occ):
         victim_sq = move.to_square
         side = self._victim_side(board, victim_sq)
         piece = board.piece_at(victim_sq)
-        carry = self._carry_to_lane(piece, victim_sq, victim_sq, side, move_no, 'captured')
-        return carry + [
-            ('cmd', move.uci()),
-        ]
+        carry_victim = self._carry_to_lane(piece, victim_sq, victim_sq, side, move_no, 'captured', occ)
+        return carry_victim + carry(move.from_square, move.to_square, occ, move.uci(), self.layout)
 
-    def _plan_en_passant(self, board, move, move_no):
+    def _plan_en_passant(self, board, move, move_no, occ):
         victim_sq = ep_victim_square(move)
         side = self._victim_side(board, victim_sq)
         piece = board.piece_at(victim_sq)
-        carry = self._carry_to_lane(piece, victim_sq, victim_sq, side, move_no, 'captured')
-        return carry + [
-            ('cmd', move.uci()),
-        ]
+        carry_victim = self._carry_to_lane(piece, victim_sq, victim_sq, side, move_no, 'captured', occ)
+        return carry_victim + carry(move.from_square, move.to_square, occ, move.uci(), self.layout)
 
-    def _plan_castle(self, move):
+    def _plan_castle(self, move, occ):
+        # The king goes first; the rook then has to get past it, so it
+        # normally takes the grid-line route.
         rook_from, rook_to = castle_rook_squares(move)
-        fx, fy = sq_grid(rook_from)
-        tx, ty = sq_grid(rook_to)
-        route = border_route_same_row((fx, fy), (tx, ty))
-        return [
-            ('cmd', move.uci()),
-            ('cmd', g_cmd(fx, fy)),
-            ('cmd', 'o'),
-            ('cmd', path_cmd(route)),
-            ('cmd', 'O'),
-        ]
+        return carry(move.from_square, move.to_square, occ, move.uci(), self.layout) + carry(rook_from, rook_to, occ, layout=self.layout)
 
-    def _plan_promotion(self, board, move, move_no):
+    def _plan_promotion(self, board, move, move_no, occ):
         actions = []
         if board.is_capture(move):
             victim_sq = move.to_square
             side = self._victim_side(board, victim_sq)
             piece = board.piece_at(victim_sq)
             actions += self._carry_to_lane(
-                piece, victim_sq, victim_sq, side, move_no, 'captured')
-        actions.append(('cmd', move.uci()))
+                piece, victim_sq, victim_sq, side, move_no, 'captured', occ)
+        actions += carry(move.from_square, move.to_square, occ, move.uci(), self.layout)
         pawn = board.piece_at(move.from_square)
         actions += self._carry_to_lane(
-            pawn, move.to_square, move.from_square, 'L', move_no, 'promoted-pawn')
+            pawn, move.to_square, move.from_square, 'L', move_no, 'promoted-pawn', occ)
         to_name = chess.square_name(move.to_square)
         promo_name = PIECE_NAMES.get(move.promotion, 'piece')
         # The new white piece is invisible to the sensor, so it can't be verified.
@@ -454,13 +645,14 @@ class ScanEngine:
 class ChessRobotBridge:
     """Main bridge class that coordinates chess game with hardware."""
 
-    def __init__(self, serial_port=None, manual=False, verify=True, ledger_path=None):
+    def __init__(self, serial_port=None, manual=False, verify=True, ledger_path=None, layout=None):
         self.game = Game()
         self.board = self.game.board
         self.engine = Engine()
         self.ranker = MoveRanker()
         self.bridge = ArduinoBridge(port=serial_port)
-        self.ledger = CaptureLedger(path=ledger_path)
+        self.layout = layout or CLASSIC45
+        self.ledger = CaptureLedger(path=ledger_path, layout=self.layout)
         self.ledger.entries = []
         self.ledger.save()
         self.executor = MoveExecutor(self.ledger)
@@ -478,6 +670,8 @@ class ChessRobotBridge:
             print("Stockfish: Available")
         else:
             print("Stockfish: Not available (using fallback AI)")
+
+        print(f"Board layout: {self.layout.name} ({self.layout.description})")
 
         if self.manual:
             print("Mode: manual move entry (no scanning)")
@@ -505,7 +699,7 @@ class ChessRobotBridge:
             try:
                 plan = self.executor.plan(self.board, move, self.move_no)
                 self.execute_plan(plan)
-            except (CommandError, LaneFullError) as e:
+            except (CommandError, LaneFullError, NoRouteError) as e:
                 print(f"ERROR: Physical move failed: {e}")
                 break
 
@@ -663,6 +857,9 @@ def main():
     parser.add_argument('--no-verify', action='store_true',
                         help='skip post-move verification scans')
     parser.add_argument('--ledger', default=None, help='capture ledger file path')
+    parser.add_argument('--layout', choices=sorted(LAYOUTS), default=CLASSIC45.name,
+                        help='board layout; must match the flashed firmware '
+                             '(classic45 = default movement build, ring40 = the ring40 build)')
     args = parser.parse_args()
 
     bridge = ChessRobotBridge(
@@ -670,6 +867,7 @@ def main():
         manual=args.manual,
         verify=not args.no_verify,
         ledger_path=args.ledger,
+        layout=LAYOUTS[args.layout],
     )
 
     try:

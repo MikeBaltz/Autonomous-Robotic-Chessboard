@@ -61,13 +61,14 @@ The firmware does not own a chess board model or validate legal chess moves.
 ```text
 ChessRobotBridge.get_white_move()
     -> MoveExecutor.plan()
-    -> ArduinoBridge.execute("e2e4")
+    -> ArduinoBridge.execute("e2e4")     path is clear, so the plain move
     -> firmware handleCommand("e2e4")
     -> moveToSquareCenter(e2)
     -> electromagnet HIGH, 200 ms
-    -> moveToSquareCenter(e4)
+    -> moveToSquareCenter(e4)            straight up the e-file
     -> electromagnet LOW, 200 ms
     -> firmware prints DONE
+    (a knight or blocked move is sent as g / o / path / O instead)
     -> Python updates python-chess state
     -> optional source/destination verification scans
 ```
@@ -256,9 +257,16 @@ The older draft commands in `docs/communication.md` are not implemented:
 
 ### Normal moves
 
-`MoveExecutor.plan()` returns one UCI command. The firmware picks up at the
-source square, moves to the destination, and releases. The path is sequential
-X then Y and has no occupancy model.
+`MoveExecutor.plan()` checks each carried move against the pieces on the board
+at that point of the plan (`carry` / `direct_ok` in the bridge). A move along
+a file, rank or exact diagonal with no piece closer than half a square to its
+line is sent as a plain UCI command, and the firmware drives it straight
+(below). Every legal non-knight move qualifies. Knights, and any move with
+something in the way (the castling rook passing the king), take the fastest
+clear route from `shortest_route`: a search over half-square steps (square
+centres and grid lines) that keeps half a square from every piece on the
+board and in the lanes, costed by the firmware's travel time. It is sent as
+`g`, `o`, one or more `path` commands, `O`.
 
 ### Knight moves
 
@@ -285,21 +293,23 @@ path source-border, lane-border, lane-slot
 O
 ```
 
-It records the victim in the ledger, then sends the original UCI move.
+It records the victim in the ledger, then moves the capturing piece by the
+routing rule above.
 
 ### Castling
 
-Python sends the king UCI move first. It then separately picks up the rook and
-routes the rook along a same-row border path to its destination.
+Python sends the king move first (straight). The rook then has to get past the
+king, so it routes around it along the line between the back rank and the
+next rank.
 
 ### En passant
 
 Python computes the removed pawn's square, carries that pawn to the appropriate
-lane, then sends the en-passant UCI move.
+lane, then sends the en-passant move (a clear diagonal).
 
 ### Promotion
 
-Python optionally removes the captured victim, sends the promotion UCI move,
+Python optionally removes the captured victim, sends the promotion move,
 relocates the pawn to the left lane, prompts the human to place the replacement
 piece, and scans the promotion square for `M`.
 
@@ -322,8 +332,11 @@ startup.
 - No encoder, limit switch, StallGuard, or other physical position feedback.
 - Hall readings are single polarity: black pieces read `M`, white pieces and
   empty squares read `E`. Piece type is not measured.
-- No generalized collision avoidance or occupancy-aware path planner.
-- Ordinary paths can pass through locations occupied by other pieces.
+- Carried pieces go straight when nothing is within half a square of the
+  line, and otherwise take the fastest route that keeps at least half a
+  square from every other piece, including pieces parked in the lanes
+  (`shortest_route` in the bridge). This is verified in simulation (`tests/test_clearance.py`), not
+  by sensing obstacles.
 - Knight obstacle displacement is not generalized; the dedicated offset sketch
   is specific to `g1 -> f3` and its displacement code is disabled.
 - No transactional command protocol or recovery after a partial plan.

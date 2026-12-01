@@ -54,20 +54,53 @@ python software/chess_bridge/main.py --ledger mygame.json  # custom capture ledg
 
 ## Move Decomposition
 
-The bridge sends plain UCI for normal moves. Special moves are decomposed
-into firmware primitives (`g`, `o`, `O`, `path`):
+Routing rule for a carried piece:
+
+- **Nothing in the way, along a file, rank or exact diagonal:** the piece
+  goes straight. The bridge sends the plain UCI move (`e2e4`) and the
+  firmware drives it as one straight line. "Nothing in the way" means no
+  piece (on the board or in a lane) is closer than half a square to the line.
+  In a legal game this holds for every non-knight move.
+- **Anything else (knights, the castling rook passing the king, carries to a
+  lane):** the bridge searches for the fastest route (`shortest_route`) on a
+  lattice of half-square steps, i.e. square centres and grid lines, over the
+  board and its edge lines. Every step keeps at least half a square from
+  every other piece; the cost is the firmware's travel time (about 1.11 s per
+  half square plus about 0.31 s per leg for ramps and the direction change),
+  so routes are short and have few turns. A tiny extra cost keeps pieces off
+  the board's outer edge lines unless that is genuinely shorter. The route is
+  sent as `g`, `o`, one or more `path` commands (split to stay within the
+  firmware's 8 waypoints / 64 characters), `O`. For example `g1f3` from the
+  starting position becomes `g 6 0`, `o`, `path 5.5 0 5.5 2 5 2`, `O`.
 
 | Move type | Sequence |
 |-----------|----------|
-| Normal | UCI move (knight/bishop geometry handled by firmware) |
-| Capture | Pick up victim, carry to lane slot via grid-line route, then UCI move |
+| Normal | Straight (plain UCI) for every legal non-knight move; knights by the fastest clear route |
+| Capture | Carry victim to its lane slot by the fastest clear route, then the capturing piece by the rule above |
 | En passant | Same, but victim square is the passed pawn's square |
-| Castling | King moves directly (path is clear), rook routes along the row border via grid line |
-| Promotion | Pawn move, pawn carried to left lane, you place the new piece (white pieces can't be scanned) |
+| Castling | King straight; the rook then routes around the king (between ranks 1 and 2) |
+| Promotion | Pawn by the rule above, then carried to the left lane; you place the new piece (white pieces can't be scanned) |
 
-Carries use grid lines (borders between squares) so dragged pieces never
-pass over other pieces. Lane routes exit via the nearest row border and
-travel along the board edge.
+Compared with the previous fixed grid-line shapes, the search saves about 9%
+of travel time on lane carries and about 7% on knight moves (300 random
+games), and it never runs a captured piece through pieces already parked in
+a lane.
+
+A clearance checker (`tests/test_clearance.py`) replays every carry with
+the firmware's real geometry over thousands of random games and fails if a
+carried piece comes within half a square of another piece, or takes a leg
+the planner should never produce (such as a knight cutting across).
+
+## Board layouts
+
+The bridge supports two layouts; pick the one that matches the flashed firmware:
+
+| Layout | Firmware build | Squares | Capture slots |
+|---|---|---|---|
+| `classic45` (default) | `make flash` | 45.1 mm | L1–L8 (white) and R1–R8 (black) on the board edges |
+| `ring40` | `make flash-ring40` | 40 mm | a ring of one square around the board: white in the top row and left column, black in the bottom row and right column (18 each), see [ADR-007](../../docs/decisions/ADR-007-ring-board-layout.md) |
+
+Run the ring board with `python3 software/chess_bridge/main.py --layout ring40` (or `make bridge-ring40`).
 
 ## Capture Lanes
 
@@ -132,7 +165,7 @@ Python decides *what* to move. The ESP32 decides *how* to move.
 ## Tests
 
 ```bash
-python3 -m pytest software/chess_bridge/tests   # 23 tests
+python3 -m pytest software/chess_bridge/tests   # 35 tests
 # or: python3 -m unittest discover -s software/chess_bridge/tests
 ```
 

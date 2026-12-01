@@ -47,7 +47,7 @@ class MockBridge:
                 self.pos = (vals[i], vals[i + 1])
         elif head == 'lane':
             side, n = parts[1][0], int(parts[1][1])
-            self.pos = (bm.LANE_X[side], float(n - 1))
+            self.pos = bm.CLASSIC45.slot_pos(f'{side}{n}')
         elif head == 'o':
             if (float(self.pos[0]), float(self.pos[1])) not in self.occupancy:
                 raise bm.CommandError(f'no piece at {self.pos} to pick up')
@@ -165,7 +165,7 @@ class TestMovePlans(unittest.TestCase):
         self.assertEqual(plan, [
             ('cmd', 'g 4 4'),
             ('cmd', 'o'),
-            ('cmd', 'path 4 4.5 7.5 4.5 7.5 0'),
+            ('cmd', 'path 4 1.5 7.5 1.5 7.5 0'),
             ('cmd', 'O'),
             ('ledger', dict(side='R', slot='R1', piece='p', origin='e5', move_no=1, note='captured')),
             ('scanpos', 7.5, 0.0, 'M'),
@@ -182,7 +182,7 @@ class TestMovePlans(unittest.TestCase):
         self.assertEqual(plan, [
             ('cmd', 'g 3 4'),
             ('cmd', 'o'),
-            ('cmd', 'path 3 4.5 7.5 4.5 7.5 0'),
+            ('cmd', 'path 3 1.5 7.5 1.5 7.5 0'),
             ('cmd', 'O'),
             ('ledger', dict(side='R', slot='R1', piece='p', origin='d5', move_no=1, note='captured')),
             ('scanpos', 7.5, 0.0, 'M'),
@@ -240,7 +240,7 @@ class TestMovePlans(unittest.TestCase):
             ('cmd', 'e7e8q'),
             ('cmd', 'g 4 7'),
             ('cmd', 'o'),
-            ('cmd', 'path 4 7.5 -0.5 7.5 -0.5 0'),
+            ('cmd', 'path 3.5 7 3.5 0 -0.5 0'),
             ('cmd', 'O'),
             ('ledger', dict(side='L', slot='L1', piece='P', origin='e7', move_no=1, note='promoted-pawn')),
             ('prompt', 'Place the queen on e8 and press Enter: '),
